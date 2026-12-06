@@ -833,6 +833,10 @@ pub struct FolderView {
     /// visible index → row index (grouping only).
     row_of_vi: Vec<usize>,
     pub filter: Filter,
+    pub(crate) duration_task: Option<Task<()>>,
+    pub(crate) duration_dirty: bool,
+    duration_gen: u64,
+    pub(crate) has_media: bool,
     pub(crate) selected: HashSet<u32>,
     /// Columns for Windows properties: nothing is allocated or started until one is chosen.
     props: prop_cols::PropState,
@@ -1154,6 +1158,10 @@ impl FolderView {
             win_tags: Default::default(),
             rows: Vec::new(),
             row_of_vi: Vec::new(),
+            duration_task: None,
+            duration_dirty: true,
+            duration_gen: 0,
+            has_media: false,
             filter: Filter {
                 show_hidden: prefs.show_hidden,
                 show_system: prefs.show_system_files,
@@ -1335,6 +1343,8 @@ impl FolderView {
         }
         self.history.navigate(to);
         self.filter.query.clear();
+        self.filter.panel = None;
+        self.duration_task = None;
         self.load(cx);
     }
 
@@ -2987,7 +2997,8 @@ impl FolderView {
         cx.notify();
     }
 
-    fn rebuild_visible(&mut self) {
+    pub(crate) fn rebuild_visible(&mut self) {
+        self.duration_dirty = true;
         let view = {
             let tags = self.tag_snap.clone();
             let win = self.win_tags.clone();
@@ -7006,7 +7017,7 @@ impl FolderView {
             empty_state(p, L::LoaderCircle, text, "").into_any_element()
         } else if shown == 0 && !self.loading {
             // (a search that found nothing is no empty folder)
-            let msg = if self.filter.query.is_empty() && !matches!(self.location(), Location::Search { .. }) { t!("Bu klasör boş") } else { t!("Eşleşen öğe yok") };
+            let msg = if self.filter.panel.is_none() && self.filter.query.is_empty() && !matches!(self.location(), Location::Search { .. }) { t!("Bu klasör boş") } else { t!("Eşleşen öğe yok") };
             empty_state(p, L::FolderOpen, msg.to_string(), "").into_any_element()
         } else if self.view_mode == ViewMode::Columns {
             self.render_columns(p, cx)
@@ -8477,6 +8488,11 @@ pub(crate) fn open_in_background_sorted(path: PathBuf, key: SortKey, ascending: 
 
 impl Render for FolderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.loading {
+            self.duration_dirty |= self.duration_gen != self.entries_gen;
+            self.duration_gen = self.entries_gen;
+            self.scan_duration(cx);
+        }
         // an unfinished download's progress on its icon moves on: drawn again in a moment while one is shown
         if self.parts_shown.replace(false) && !self.part_tick {
             self.part_tick = true;

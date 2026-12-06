@@ -2,6 +2,8 @@
 //! sidebar, active tab content, status bar.
 
 use crate::t;
+#[path = "panel_filters.rs"]
+mod panel_filters;
 use std::path::{Path, PathBuf};
 
 use gpui_kit::assets::IconName as L;
@@ -178,6 +180,7 @@ pub struct Workspace {
     search: Entity<InputState>,
     /// Files' "Filter by" strip under the command bar (name filter for this folder).
     filter_bar: bool,
+    panel_menu: Option<panel_filters::Menu>,
     filter_input: Entity<InputState>,
     sidebar_open: bool,
     sidebar_w: f32,
@@ -1160,6 +1163,7 @@ impl Workspace {
             _addr_task: None,
             search,
             filter_bar: false,
+            panel_menu: None,
             filter_input,
             sidebar_open: prefs.sidebar_open,
             compact: None,
@@ -2225,19 +2229,21 @@ impl Workspace {
 
     /// The "Filter by" strip: typing filters this folder by name; closing clears the filter.
     fn toggle_filter_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.filter_bar = !self.filter_bar;
+        self.filter_bar = !(self.filter_bar || self.active_tab().read(cx).filter.panel.is_some());
+        self.panel_menu = None;
         if self.filter_bar {
             self.filter_input.update(cx, |s, cx| s.focus(window, cx));
         } else {
             self.filter_input.update(cx, |s, cx| s.set_value("", window, cx));
-            self.with_tab(cx, |v, cx| v.set_query(String::new(), cx));
+            self.clear_panel(window, cx);
             self.focus_active(window, cx);
         }
         cx.notify();
     }
 
     fn render_filter_bar(&mut self, p: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.filter_bar {
+        if !self.filter_bar && self.active_tab().read(cx).filter.panel.is_none() {
+            self.panel_menu = None;
             return None;
         }
         // follow the folder: entering another folder clears its filter
@@ -2274,6 +2280,8 @@ impl Workspace {
                         }))
                         .child(crate::text_menu::input(&self.filter_input).appearance(false).cleanable(true)),
                 )
+                .flex_wrap()
+                .children(self.panel_controls(p, window, cx))
                 .into_any_element(),
         )
     }
@@ -4088,7 +4096,7 @@ impl Workspace {
         let command_width = if windows_theme && self.viewport_w >= 1200. { px(46.) } else { px(36.) };
         let sort_label = (windows_theme && self.viewport_w >= 1200.).then(|| crate::i18n::tx("Sırala", "Sort"));
         let view_label = (windows_theme && self.viewport_w >= 1200.).then(|| crate::i18n::tx("Görünüm", "View"));
-        let filter_on = self.filter_bar;
+        let filter_on = self.filter_bar || self.active_tab().read(cx).filter.panel.is_some();
         let paste_ok = (in_folder || in_shell) && rf_win::clipboard::can_paste();
         // (Settings > Appearance > Toolbar buttons: the pictures' size, issue 248)
         let icon_px = px(crate::toolbar_layout::icon_px(cx.global::<crate::settings::Settings>().toolbar_icon_size));

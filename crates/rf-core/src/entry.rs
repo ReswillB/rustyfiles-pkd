@@ -90,6 +90,7 @@ impl Entry {
 /// Visibility filter applied on top of a listing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filter {
+    pub panel: Option<Arc<PanelFilter>>,
     pub show_hidden: bool,
     pub show_system: bool,
     /// Names starting with "." count as hidden (Settings: "show dot files" off).
@@ -103,8 +104,44 @@ pub struct Filter {
     pub folders_only: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PanelFilter {
+    pub groups: u16,
+    pub custom: String,
+    pub extensions: std::collections::HashSet<String>,
+    pub size: Option<(u64,u64)>,
+    pub size_unit: usize,
+    pub dates: Option<(i64,i64)>,
+    pub duration: Option<(u64,u64)>,
+    pub seconds: Arc<std::collections::HashMap<Arc<str>, (u64,i64,Option<u64>)>>,
+    pub relative: Option<(u32, usize)>,
+}
+
+impl PanelFilter {
+    pub fn active(&self) -> bool {
+        !self.extensions.is_empty() || self.size.is_some() || self.dates.is_some() || self.duration.is_some()
+    }
+    fn accepts(&self, e: &Entry) -> bool {
+        if e.is_dir() || self.size.is_some_and(|(a,b)| !(a..=b).contains(&e.size))
+            || self.dates.is_some_and(|(a,b)| !(a..b).contains(&e.modified_ms)) {
+            return false;
+        }
+        if !self.extensions.is_empty() {
+            let name = e.name.to_lowercase();
+            let ext = std::path::Path::new(&name).extension().and_then(|v| v.to_str()).unwrap_or("");
+            if !self.extensions.contains(ext) && !name.match_indices('.').any(|(i,_)| i>0 && self.extensions.contains(&name[i+1..])) {
+                return false;
+            }
+        }
+        self.duration.is_none_or(|(a,b)| self.seconds.get(&e.name).is_some_and(|&(size,date,s)| {
+            size == e.size && date == e.modified_ms && s.is_some_and(|s| (a..=b).contains(&s))
+        }))
+    }
+}
+
 impl Filter {
     pub fn accepts(&self, e: &Entry) -> bool {
+        if self.panel.as_ref().is_some_and(|p| !p.accepts(e)) { return false; }
         if !self.show_hidden && (e.is_hidden() || (self.dot_hidden && e.name.starts_with('.'))) {
             return false;
         }
@@ -259,6 +296,22 @@ mod tests {
         assert!(f.accepts(&normal));
         assert!(!f.accepts(&hidden));
         assert!(contains_ignore_case("Çalışma", "çalış"));
+    }
+
+    #[test]
+    fn combined_filters_are_local_to_the_panel() {
+        let mut e = Entry::new("Intro.X", EntryKind::File, 0, 0, 0, 0);
+        e.size = 10;
+        e.modified_ms = 99;
+        let mut p = PanelFilter { size: Some((10,10)), dates: Some((0,100)), duration: Some((2,2)), ..Default::default() };
+        p.extensions.insert("x".into());
+        assert!(!p.accepts(&e));
+        Arc::make_mut(&mut p.seconds).insert(e.name.clone(), (10,99,Some(2)));
+        let left = Filter { panel: Some(Arc::new(p)), query:"intro".into(), ..Default::default() };
+        assert!(left.accepts(&e));
+        e.modified_ms = 100;
+        assert!(!left.accepts(&e));
+        assert!(Filter::default().accepts(&e));
     }
 
     #[test]
