@@ -262,6 +262,28 @@ impl FolderView {
 }
 
 impl Workspace {
+    fn open_panel_flyout(&mut self, kind: usize, pos: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
+        let workspace = cx.entity().downgrade();
+        let first = std::cell::Cell::new(true);
+        let body: crate::flyout::Body = std::rc::Rc::new(move |p, popup, cx| {
+            workspace
+                .update(cx, |this, cx| {
+                    // Subscribe inputs in the window where they receive keyboard events.
+                    if first.replace(false) {
+                        this.panel_action(Action::Open(kind), popup, cx);
+                    }
+                    match &this.panel_menu {
+                        Some(m) => this.panel_popup(m, p, cx),
+                        None => div().into_any_element(),
+                    }
+                })
+                .unwrap_or_else(|_| div().into_any_element())
+        });
+        let explorer = cx.global::<crate::settings::Settings>().windows_file_explorer_theme;
+        let key = ["filter-type", "filter-size", "filter-duration", "filter-date"][kind];
+        w.defer(cx, move |w, cx| crate::flyout::toggle(key, pos, 302., body, explorer, w, cx));
+    }
+
     pub(super) fn clear_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.panel_menu = None;
         self.filter_input.update(cx, |s, cx| s.set_value("", window, cx));
@@ -428,6 +450,7 @@ impl Workspace {
                 }
                 if !matches!(action, Action::LiveType) {
                     self.panel_menu = None;
+                    cx.defer(crate::flyout::close);
                 }
                 tab.update(cx, |v, cx| v.set_panel(f, cx));
             }
@@ -456,7 +479,7 @@ impl Workspace {
             };
         let mut out = Vec::new();
         for (i, label) in ["Tipo", "Tamaño", "Duración", "Fecha"].iter().enumerate() {
-            let open = self.panel_menu.as_ref().filter(|m| m.kind == i);
+            let open = self.panel_menu.as_ref().filter(|m| m.kind == i && crate::flyout::is_open(cx));
             let mut row = div().relative();
             let label = if i == 2 && v.duration_task.is_some() { "Leyendo…" } else { label };
             let control = button(label, Action::Open(i), active[i] || open.is_some(), p, cx)
@@ -467,9 +490,6 @@ impl Workspace {
             } else {
                 control.into_any_element()
             });
-            if let Some(m) = open {
-                row = row.child(deferred(anchored().child(self.panel_popup(m, p, cx))).with_priority(5));
-            }
             out.push(row.into_any_element());
         }
         out.push(button("Limpiar", Action::Clear, false, p, cx).into_any_element());
@@ -482,20 +502,11 @@ impl Workspace {
             .p_3()
             .gap_2()
             .occlude()
-            .bg(p.card_bg)
-            .text_color(p.text)
             .text_sm()
-            .rounded(theme::RADIUS_SM)
-            .border_1()
-            .border_color(p.border)
-            .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.panel_menu = None;
-                cx.notify()
-            }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {
                 "escape" => {
                     this.panel_menu = None;
+                    cx.defer(crate::flyout::close);
                     cx.stop_propagation();
                     cx.notify()
                 }
@@ -717,7 +728,7 @@ impl Workspace {
 }
 fn button(label: &'static str, action: Action, on: bool, p: &Palette, cx: &Context<Workspace>) -> Stateful<Div> {
     let hover = p.hover;
-    h_flex()
+    let control = h_flex()
         .id(SharedString::from(format!("panel-{label}")))
         .h(px(29.))
         .px_2()
@@ -727,8 +738,24 @@ fn button(label: &'static str, action: Action, on: bool, p: &Palette, cx: &Conte
         .cursor_pointer()
         .hover(move |s| s.bg(hover))
         .when(on, |v| v.bg(p.selection).border_1().border_color(p.accent))
-        .child(label)
-        .on_click(cx.listener(move |this, _, w, cx| this.panel_action(action, w, cx)))
+        .child(label);
+    if let Action::Open(kind) = action {
+        let anchor = std::rc::Rc::new(std::cell::Cell::new(point(px(0.), px(0.))));
+        let bounds = anchor.clone();
+        control
+            .relative()
+            .child(
+                canvas(move |b, _, _| bounds.set(point(b.origin.x, b.bottom())), |_, _, _, _| {})
+                    .absolute()
+                    .inset_0(),
+            )
+            .on_click(cx.listener(move |this, _, w, cx| this.open_panel_flyout(kind, anchor.get(), w, cx)))
+    } else {
+        control.on_click(cx.listener(move |this, _, w, cx| {
+            this.panel_action(action, w, cx);
+            w.refresh();
+        }))
+    }
 }
 
 #[cfg(test)]
