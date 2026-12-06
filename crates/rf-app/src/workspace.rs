@@ -6014,14 +6014,11 @@ pub fn edit_in_text_editor(paths: Vec<PathBuf>, editor: String) {
 /// Opens `dir` in the user's editor (`ide` path, else VS Code's `code` launcher).
 pub fn open_in_ide(dir: PathBuf, ide: String) {
     std::thread::spawn(move || {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let r = if ide.is_empty() {
             // "automatic": the first of the editors we know that is installed (`rf_win::editors`; looked for here, on this thread)
             match rf_win::editors::installed().first() {
                 Some(editor) => std::process::Command::new(&editor.exe).arg(&dir).spawn(),
-                // none of them: `code` on the PATH, as it always was (a .cmd launcher: through cmd, without a console window)
-                None => std::process::Command::new("cmd").args(["/c", "code", "."]).current_dir(&dir).creation_flags(CREATE_NO_WINDOW).spawn(),
+                None => Err(std::io::Error::other("No editor detected. Configure an editor in Settings.")),
             }
         } else {
             std::process::Command::new(&ide).arg(&dir).spawn()
